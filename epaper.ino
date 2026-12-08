@@ -1,7 +1,7 @@
 // ─── epaper_dashboard.ino ────────────────────────────────────────────────────
 // XIAO ESP32-C3 + Seeed 7.5" ePaper (UC8179, 800x480)
-// Deep sleep co 5 minut, cisza nocna 23:00-06:00
-// Biblioteki: Seeed GFX (ZIP), ArduinoJson, ElegantOTA (opcjonalne)
+// Deep sleep co SLEEP_SECONDS, cisza nocna NIGHT_HOUR_START-NIGHT_HOUR_END (config.h)
+// Biblioteki: Seeed GFX, ArduinoJson, Adafruit MAX1704X (opcjonalnie)
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "driver.h"
@@ -96,7 +96,8 @@ struct State {
 };
 
 struct PriceSlot {
-  int   hour       = 0;
+  int   hour       = 0;   // lokalna godzina startu slotu
+  int   dayKey     = 0;   // lokalny dzien: tm_year * 366 + tm_yday
   float price      = 0;
   bool  isCheap    = false;
   bool  isExpensive= false;
@@ -124,7 +125,6 @@ State     state;
 PriceSlot prices[48];
 int       priceCount      = 0;
 int       currentPriceIdx = -1;
-long      g_utcOffsetSec  = 7200;
 
 // powGetSysLoad is signed (negative means export). Household consumption is
 // the sum of the positive PV, battery and grid contributions instead.
@@ -319,23 +319,6 @@ unsigned long calcSleepSeconds(int localHour, int localMin) {
   return max(secs, 60UL);
 }
 
-// ─── UTC offset ───────────────────────────────────────────────────────────────
-// Pobieramy offset przez porownanie tego samego time_t przez localtime i gmtime
-// Uzywamy minut i sekund zeby byc precyzyjnym (DST moze miec pol-godzinne offsety)
-void calcUtcOffset() {
-  time_t t = time(nullptr);
-  struct tm local_tm = {}, utc_tm = {};
-  localtime_r(&t, &local_tm);
-  gmtime_r(&t, &utc_tm);
-  // Przelicz oba na minuty od poczatku doby (uwzgledniaj przekroczenie polnocy)
-  int localMins = local_tm.tm_hour * 60 + local_tm.tm_min;
-  int utcMins   = utc_tm.tm_hour   * 60 + utc_tm.tm_min;
-  int diffMins  = localMins - utcMins;
-  if (diffMins >  720) diffMins -= 1440;
-  if (diffMins < -720) diffMins += 1440;
-  g_utcOffsetSec = (long)diffMins * 60L;
-}
-
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 void drawCard(int x, int y, int w, int h) {
   epd.fillRect(x, y, w, h, TFT_WHITE);
@@ -439,28 +422,6 @@ void drawWifiIcon(int x, int y, bool connected) {
     drawIconLine(x,y,x+14,y+14);
     drawIconLine(x+14,y,x,y+14);
   }
-}
-
-void drawPriceTrend(int x, int y) {
-  if (currentPriceIdx <= 0 || currentPriceIdx >= priceCount) return;
-  float diff = prices[currentPriceIdx].price - prices[currentPriceIdx-1].price;
-  if (fabs(diff) < 0.05f) {
-    epd.drawLine(x, y+4, x+10, y+4, TFT_BLACK);
-  } else if (diff > 0) {
-    epd.drawLine(x, y+8, x+5, y,   TFT_BLACK);
-    epd.drawLine(x+5, y, x+10, y+8, TFT_BLACK);
-  } else {
-    epd.drawLine(x, y,   x+5, y+8,  TFT_BLACK);
-    epd.drawLine(x+5, y+8, x+10, y, TFT_BLACK);
-  }
-}
-
-void drawPriceMeter(int x, int y, int w, float price, float minP, float maxP) {
-  epd.drawRect(x, y, w, 7, TFT_BLACK);
-  float range = max(maxP - minP, 0.01f);
-  int fill = (int)((price - minP) / range * (w-2));
-  fill = max(0, min(fill, w-2));
-  epd.fillRect(x+1, y+1, fill, 5, TFT_BLACK);
 }
 
 // ─── WiFi ─────────────────────────────────────────────────────────────────────
@@ -810,6 +771,25 @@ RTC_DATA_ATTR CachedPrice rtc_prices[48];
 RTC_DATA_ATTR int         rtc_priceCount = 0;
 RTC_DATA_ATTR long        rtc_priceAttemptSlot = -1;  // minuta UTC ostatniej proby pobrania
 
+static long long priceValidationMinute(int year, int month, int day, int hour, int minute);
+
+// Lokalna godzina i dzien slotu liczone z jego klucza UTC wg biezacych regul TZ,
+// wiec etykiety sa poprawne takze po zmianie czasu letni/zimowy (cache w RTC
+// moze pochodzic sprzed przestawienia zegara).
+static void slotLocalTime(long key, int& hour, int& dayKey) {
+  long days = key / 1440L;
+  const int minuteOfDay = (int)(key % 1440L);
+  const int day = (int)(days % 31) + 1;  days /= 31;
+  const int month = (int)(days % 12) + 1;
+  const int year = (int)(days / 12);
+  const time_t t = (time_t)(priceValidationMinute(year, month, day,
+                                                  minuteOfDay / 60, minuteOfDay % 60) * 60LL);
+  struct tm local = {};
+  localtime_r(&t, &local);
+  hour = local.tm_hour;
+  dayKey = local.tm_year * 366 + local.tm_yday;
+}
+
 void savePricesToRtc() {
   rtc_priceCount = priceCount;
   for (int i = 0; i < priceCount; i++) {
@@ -825,7 +805,7 @@ void loadPricesFromRtc() {
   for (int i = 0; i < priceCount; i++) {
     priceKey[i]              = rtc_prices[i].key;
     prices[i].price          = rtc_prices[i].price;
-    prices[i].hour           = rtc_prices[i].hour;
+    slotLocalTime(priceKey[i], prices[i].hour, prices[i].dayKey);
     prices[i].isCheap        = rtc_prices[i].flags & 1;
     prices[i].isExpensive    = rtc_prices[i].flags & 2;
   }
@@ -947,7 +927,7 @@ bool fetchPricesFromApi() {
 
   // Stage the full response first. Never partially overwrite a good RTC cache.
   float newPrice[48];
-  int8_t newHour[48];
+  int newHour[48], newDay[48];
   long newKey[48];
   bool newCheap[48], newExpensive[48];
   long long previousMinute = -1;
@@ -990,11 +970,9 @@ bool fetchPricesFromApi() {
       return false;
     }
 
-    int localHour = (h + (int)(g_utcOffsetSec / 3600)) % 24;
-    if (localHour < 0) localHour += 24;
     newPrice[n] = value;
-    newHour[n] = (int8_t)localHour;
     newKey[n] = utcTimeKey(Y, Mo, D, h, m);
+    slotLocalTime(newKey[n], newHour[n], newDay[n]);
     newCheap[n] = slot["isCheap"] | false;
     newExpensive[n] = slot["isExpensive"] | false;
     if (newCheap[n] && newExpensive[n]) {
@@ -1012,6 +990,7 @@ bool fetchPricesFromApi() {
   for (int i = 0; i < n; i++) {
     prices[i].price = newPrice[i];
     prices[i].hour = newHour[i];
+    prices[i].dayKey = newDay[i];
     prices[i].isCheap = newCheap[i];
     prices[i].isExpensive = newExpensive[i];
     priceKey[i] = newKey[i];
@@ -1414,12 +1393,19 @@ void drawScreen() {
 
   epd.drawLine(10, 386, 790, 386, TFT_BLACK);
   epd.setTextSize(1); epd.setCursor(18, 401); epd.print("NAJTANIEJ DZIS:");
+  // Tylko sloty z dzisiejszej daty lokalnej - cache moze zaczynac sie wczoraj
+  // i siegac na jutro.
+  time_t todayT = time(nullptr);
+  struct tm todayTm = {};
+  localtime_r(&todayT, &todayTm);
+  const int todayKey = todayTm.tm_year * 366 + todayTm.tm_yday;
+  auto cheapToday = [&](int idx) {
+    return idx >= 0 && idx < priceCount && prices[idx].dayKey == todayKey && prices[idx].isCheap;
+  };
   int bx = 128, rs2 = -1, cheapRanges = 0;
-  int maxSlot = min(priceCount, 24);
-  for (int i = 0; i < maxSlot; i++) {
-    if (prices[i].isCheap && rs2 < 0) rs2 = i;
-    bool last = (i == maxSlot-1);
-    if (rs2 >= 0 && (last || !prices[i+1].isCheap)) {
+  for (int i = 0; i < priceCount; i++) {
+    if (cheapToday(i) && rs2 < 0) rs2 = i;
+    if (rs2 >= 0 && !cheapToday(i+1)) {
       char lb[10];
       snprintf(lb, sizeof(lb), "%02d-%02dh", prices[rs2].hour, prices[i].hour+1);
       int bw = strlen(lb)*6+8;
@@ -1691,8 +1677,6 @@ void setup() {
     }
     rtc_ntpLastStart = time(nullptr);
   }
-
-  calcUtcOffset();
 
   time_t now = time(nullptr);
   struct tm nowTm = {};
