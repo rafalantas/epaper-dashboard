@@ -1621,21 +1621,27 @@ void setup() {
   loadDeviceSettings();
   {
     Preferences prefs;
-    if (prefs.begin("epaper", true)) {
+    // Tryb zapisu: ponizej zapisujemy wynik weryfikacji i kasujemy znacznik.
+    // W trybie tylko do odczytu putString()/remove() po cichu nic nie robia.
+    if (prefs.begin("epaper", false)) {
       latestGithubVersion = prefs.getString("ghVersion", "");
       lastOtaResult = prefs.getString("otaLastResult", "--");
       const String pendingOtaVersion = prefs.getString("otaPendingVersion", "");
       if (!pendingOtaVersion.isEmpty()) {
-        // Tagi GitHuba maja prefiks "v" (v0.1.24), a FIRMWARE_VERSION go nie ma.
-        String pendingNormalized = pendingOtaVersion;
-        if (pendingNormalized.startsWith("v")) pendingNormalized.remove(0, 1);
-        if (pendingNormalized == String(FIRMWARE_VERSION)) {
-          lastOtaResult = "OK " + pendingNormalized;
-          prefs.putString("otaLastResult", lastOtaResult);
+        // Tag GitHuba ma prefiks "v" (v0.1.24), a FIRMWARE_VERSION go nie ma.
+        // OK, gdy dziala wersja co najmniej tak nowa jak oczekiwana; BLAD, gdy
+        // oczekiwana jest nowsza (nowy obraz nie wystartowal) albo znacznik jest
+        // nieczytelny.
+        uint32_t pendingParts[3];
+        const bool pendingValid = parseFirmwareVersion(pendingOtaVersion, pendingParts);
+        if (pendingValid && !isNewerFirmware(pendingOtaVersion, FIRMWARE_VERSION)) {
+          lastOtaResult = String("OK ") + FIRMWARE_VERSION;
         } else {
-          lastOtaResult = "BLAD " + pendingNormalized;
-          prefs.putString("otaLastResult", lastOtaResult);
+          String shown = pendingOtaVersion;
+          if (shown.startsWith("v")) shown.remove(0, 1);
+          lastOtaResult = "BLAD " + shown;
         }
+        prefs.putString("otaLastResult", lastOtaResult);
         prefs.remove("otaPendingVersion");
       }
       prefs.end();
