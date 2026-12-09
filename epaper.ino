@@ -169,6 +169,12 @@ DeviceSettings deviceSettings;
 String latestGithubVersion;
 String lastOtaResult;
 
+// Klucze NVS maja najwyzej 15 znakow. Poprzedni klucz "otaPendingVersion" mial 17,
+// wiec putString() po cichu zawodzil (ESP_ERR_NVS_KEY_TOO_LONG) i weryfikacja
+// po OTA nigdy nie miala znacznika. Wymuszamy limit przy kompilacji.
+static const char NVS_KEY_OTA_PENDING[] = "otaPending";
+static_assert(sizeof(NVS_KEY_OTA_PENDING) <= 16, "NVS key must be at most 15 characters");
+
 EPaper epd;
 
 // ─── Bateria ekranu (MAX17048) ────────────────────────────────────────────────
@@ -1626,7 +1632,7 @@ void setup() {
     if (prefs.begin("epaper", false)) {
       latestGithubVersion = prefs.getString("ghVersion", "");
       lastOtaResult = prefs.getString("otaLastResult", "--");
-      const String pendingOtaVersion = prefs.getString("otaPendingVersion", "");
+      const String pendingOtaVersion = prefs.getString(NVS_KEY_OTA_PENDING, "");
       if (!pendingOtaVersion.isEmpty()) {
         // Tag GitHuba ma prefiks "v" (v0.1.24), a FIRMWARE_VERSION go nie ma.
         // OK, gdy dziala wersja co najmniej tak nowa jak oczekiwana; BLAD, gdy
@@ -1642,7 +1648,7 @@ void setup() {
           lastOtaResult = "BLAD " + shown;
         }
         prefs.putString("otaLastResult", lastOtaResult);
-        prefs.remove("otaPendingVersion");
+        prefs.remove(NVS_KEY_OTA_PENDING);
       }
       prefs.end();
     }
@@ -1827,7 +1833,7 @@ void setup() {
     if (prefs.begin("epaper", false)) {
       // Wersja faktycznie zainstalowana teraz, a nie ta pobrana wczesniej przy
       // dziennym odswiezaniu stopki (moglaby byc nieaktualna).
-      prefs.putString("otaPendingVersion", installedVersion);
+      prefs.putString(NVS_KEY_OTA_PENDING, installedVersion);
       prefs.end();
     }
     Serial.printf("OTA: instalacja %s zakonczona, restartuje urzadzenie\n",
