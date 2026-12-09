@@ -319,6 +319,19 @@ unsigned long calcSleepSeconds(int localHour, int localMin) {
   return max(secs, 60UL);
 }
 
+// W dzien budzimy sie o pelnych wielokrotnosciach interwalu (12:00, 12:05, ...),
+// zamiast spac staly interwal po kilkunastu sekundach pracy, co przesuwalo
+// godziny budzenia o te sekundy przy kazdym cyklu. Epoka UTC pasuje do czasu
+// lokalnego, bo przesuniecie strefy to wielokrotnosc 30 minut. Gdy do granicy
+// zostaje mniej niz 30 s, czekamy na nastepna, zeby nie odswiezac ekranu bez sensu.
+unsigned long alignedSleepSeconds(unsigned long interval) {
+  const time_t t = time(nullptr);
+  if (interval < 60 || t < 1704067200) return interval;  // zegar niewazny
+  unsigned long untilBoundary = interval - (unsigned long)(t % (time_t)interval);
+  if (untilBoundary < 30) untilBoundary += interval;
+  return untilBoundary;
+}
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 void drawCard(int x, int y, int w, int h) {
   epd.fillRect(x, y, w, h, TFT_WHITE);
@@ -1613,11 +1626,14 @@ void setup() {
       lastOtaResult = prefs.getString("otaLastResult", "--");
       const String pendingOtaVersion = prefs.getString("otaPendingVersion", "");
       if (!pendingOtaVersion.isEmpty()) {
-        if (pendingOtaVersion == String(FIRMWARE_VERSION)) {
-          lastOtaResult = "OK " + pendingOtaVersion;
+        // Tagi GitHuba maja prefiks "v" (v0.1.24), a FIRMWARE_VERSION go nie ma.
+        String pendingNormalized = pendingOtaVersion;
+        if (pendingNormalized.startsWith("v")) pendingNormalized.remove(0, 1);
+        if (pendingNormalized == String(FIRMWARE_VERSION)) {
+          lastOtaResult = "OK " + pendingNormalized;
           prefs.putString("otaLastResult", lastOtaResult);
         } else {
-          lastOtaResult = "BLAD " + pendingOtaVersion;
+          lastOtaResult = "BLAD " + pendingNormalized;
           prefs.putString("otaLastResult", lastOtaResult);
         }
         prefs.remove("otaPendingVersion");
@@ -1747,6 +1763,7 @@ void setup() {
   }
 
   bool otaUpdated = false;
+  String installedVersion;  // tag wydania zainstalowanego w tym wybudzeniu
   // Reset the daily check flag during daytime. A retry deadline is independent
   // of night mode and is handled on the first ordinary wake after it expires.
   if (!nightMode) {
@@ -1767,6 +1784,7 @@ void setup() {
     String checkedVersion;
     const OtaResult otaResult = checkAndInstallFirmwareUpdate(&checkedVersion);
     otaUpdated = otaResult == OtaResult::UPDATED;
+    if (otaUpdated) installedVersion = checkedVersion;
 
     // A successful metadata lookup is NOT a successful OTA. Reset the retry
     // state only when no update is needed or the new firmware was installed.
@@ -1801,14 +1819,18 @@ void setup() {
     // that the newly installed image actually started.
     Preferences prefs;
     if (prefs.begin("epaper", false)) {
-      prefs.putString("otaPendingVersion", latestGithubVersion);
+      // Wersja faktycznie zainstalowana teraz, a nie ta pobrana wczesniej przy
+      // dziennym odswiezaniu stopki (moglaby byc nieaktualna).
+      prefs.putString("otaPendingVersion", installedVersion);
       prefs.end();
     }
     Serial.printf("OTA: instalacja %s zakonczona, restartuje urzadzenie\n",
-      latestGithubVersion.c_str());
+      installedVersion.c_str());
     ESP.restart();
   }
 
+  if (!nightMode) sleepSec = alignedSleepSeconds(sleepSec);
+  Serial.printf("Sleep %lu s\n", sleepSec);
   goToSleep(sleepSec);
 }
 
