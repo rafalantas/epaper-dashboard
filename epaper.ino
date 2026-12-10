@@ -17,6 +17,7 @@ using fs::FS;
 #include <Preferences.h>
 #include <time.h>
 #include <esp_timer.h>
+#include <esp_sntp.h>
 #include <Adafruit_MAX1704X.h>
 #include "ota_update.h"
 
@@ -251,7 +252,14 @@ RTC_DATA_ATTR uint8_t rtc_otaFailureCount = 0;
 RTC_DATA_ATTR time_t rtc_otaRetryAfter = 0;
 RTC_DATA_ATTR int rtc_githubVersionFetchDay = -1;
 RTC_DATA_ATTR time_t rtc_githubVersionLastAttempt = 0;
-RTC_DATA_ATTR time_t rtc_ntpLastStart = 0;
+RTC_DATA_ATTR time_t rtc_ntpLastStart = 0;   // ostatnia PROBA synchronizacji
+RTC_DATA_ATTR time_t rtc_ntpLastSync = 0;    // ostatnia UDANA synchronizacja
+RTC_DATA_ATTR int32_t rtc_ntpCorrection = 0; // sekundy: + zegar sie spoznial, - spieszyl
+RTC_DATA_ATTR bool rtc_ntpCorrectionValid = false;
+RTC_DATA_ATTR bool rtc_ntpLastOk = false;    // czy ostatnia proba sie powiodla
+#ifndef NTP_RESYNC_SECONDS
+#define NTP_RESYNC_SECONDS 3600
+#endif
 RTC_DATA_ATTR bool  rtc_dashboardDrawn    = false;  // na ekranie jest dashboard (nie komunikat)
 
 // ─── Forward declarations ──────────────────────────────────────────────────────
@@ -1476,6 +1484,23 @@ void drawScreen() {
   epd.setTextSize(1);
   epd.setCursor(22, 429);
   epd.print("AKTUALIZACJA");
+  // Diagnostyka zegara: korekta z ostatniego NTP (+ zegar sie spoznial, - spieszyl)
+  // i godzina tej synchronizacji. "brak" = ostatnia proba sie nie powiodla.
+  {
+    char ntpLine[28];
+    if (!rtc_ntpLastOk) {
+      snprintf(ntpLine, sizeof(ntpLine), "NTP brak");
+    } else if (rtc_ntpCorrectionValid && rtc_ntpLastSync > 0) {
+      struct tm syncTm = {};
+      localtime_r(&rtc_ntpLastSync, &syncTm);
+      snprintf(ntpLine, sizeof(ntpLine), "NTP %+lds %02d:%02d",
+        (long)rtc_ntpCorrection, syncTm.tm_hour, syncTm.tm_min);
+    } else {
+      snprintf(ntpLine, sizeof(ntpLine), "NTP ok");
+    }
+    epd.setCursor(100, 429);
+    epd.print(ntpLine);
+  }
   epd.setTextSize(2);
   epd.setCursor(22, 442);
   epd.print(footerTime);
@@ -1679,31 +1704,46 @@ void setup() {
 
   g_wifiStartUs = esp_timer_get_time();
 
-  // Keep the RTC-backed clock between deep-sleep wakes. Start SNTP only
-  // on first boot or once per day; never wait on a valid clock.
+  // Zegar RTC przezywa deep sleep, ale liczy sie oscylatorem RTC, ktory ucieka,
+  // wiec synchronizujemy go co NTP_RESYNC_SECONDS (domyslnie godzina) i CZEKAMY
+  // na odpowiedz, zeby stopka pokazywala juz skorygowany czas. Radio i tak jest
+  // wlaczone w tym wybudzeniu, a odpowiedz SNTP trwa zwykle ulamek sekundy.
   const time_t clockNow = time(nullptr);
   const bool clockAlreadyValid = clockNow > 1704067200; // 2024-01-01
   const bool ntpRefreshDue = !clockAlreadyValid || rtc_ntpLastStart == 0 ||
-                            clockNow - rtc_ntpLastStart >= 24 * 60 * 60;
+                            clockNow - rtc_ntpLastStart >= NTP_RESYNC_SECONDS;
   if (ntpRefreshDue) {
+    const int64_t ntpStartUs = esp_timer_get_time();
     configTzTime(TZ_INFO, NTP_SERVER, NTP_SERVER_2);
-    if (!clockAlreadyValid) {
-      time_t t = 0; struct tm tmp = {};
-      for (int i = 0; i < 12; i++) {
-        delay(250);
-        t = time(nullptr);
-        localtime_r(&t, &tmp);
-        if (tmp.tm_year > 100) break;
-      }
-      if (tmp.tm_year <= 100) {
-        Serial.println("NTP: zegar niewazny, zachowuje ekran i ide spac");
-        recordWifiActivity();
-        WiFi.disconnect(true); WiFi.mode(WIFI_OFF);
-        goToSleep(normalSleep);
-        return;
-      }
+    bool synced = false;
+    for (int waitedMs = 0; waitedMs < 4000; waitedMs += 100) {
+      if (sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED) { synced = true; break; }
+      delay(100);
     }
+    if (synced) {
+      const time_t afterSync = time(nullptr);
+      if (clockAlreadyValid) {
+        const int64_t elapsedS = (esp_timer_get_time() - ntpStartUs + 500000LL) / 1000000LL;
+        rtc_ntpCorrection = (int32_t)(afterSync - (clockNow + (time_t)elapsedS));
+        rtc_ntpCorrectionValid = true;
+      } else {
+        rtc_ntpCorrectionValid = false;  // zegar byl niewazny - nie ma z czym porownac
+      }
+      rtc_ntpLastSync = afterSync;
+      Serial.printf("NTP: zsynchronizowano, korekta %lds\n", (long)rtc_ntpCorrection);
+    } else {
+      Serial.println("NTP: brak odpowiedzi w 4 s");
+    }
+    rtc_ntpLastOk = synced;
     rtc_ntpLastStart = time(nullptr);
+
+    if (!clockAlreadyValid && time(nullptr) <= 1704067200) {
+      Serial.println("NTP: zegar niewazny, zachowuje ekran i ide spac");
+      recordWifiActivity();
+      WiFi.disconnect(true); WiFi.mode(WIFI_OFF);
+      goToSleep(normalSleep);
+      return;
+    }
   }
 
   time_t now = time(nullptr);
