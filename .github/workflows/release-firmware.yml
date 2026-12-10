@@ -56,7 +56,7 @@ jobs:
             fi
           fi
           mkdir -p "$RUNNER_TEMP/epaper"
-          cp epaper.ino driver.h ota_update.h ota_certs.h partitions.csv "$RUNNER_TEMP/epaper/"
+          cp epaper.ino driver.h ota_update.h ota_certs.h polish.h partitions.csv "$RUNNER_TEMP/epaper/"
           cp config.example.h "$RUNNER_TEMP/epaper/config.h"
           printf '#pragma once\n#define FIRMWARE_VERSION "%s"\n' "$version" > "$RUNNER_TEMP/epaper/firmware_version.h"
 

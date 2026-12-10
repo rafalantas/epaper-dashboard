@@ -20,6 +20,7 @@ using fs::FS;
 #include <esp_sntp.h>
 #include <Adafruit_MAX1704X.h>
 #include "ota_update.h"
+#include "polish.h"
 
 // ─── Konfiguracja — edytuj config.h ──────────────────────────────────────────
 #include "config.h"
@@ -1090,16 +1091,16 @@ String getRecommendation(String& desc) {
   bool  pvGood    = (pv > 1000);
 
   if (cheap) {
-    desc = pvGood ? "Tania cena + duze PV" : (soc > 50 ? "Tania cena + bateria OK" : "Tania cena");
-    return "UZYWAJ TERAZ";
+    desc = pvGood ? "Tania cena + duże PV" : (soc > 50 ? "Tania cena + bateria OK" : "Tania cena");
+    return "UŻYWAJ TERAZ";
   }
-  if (pvGood && pvSurplus)   { desc = "Duze PV pokrywa koszty";    return "UZYWAJ TERAZ"; }
-  if (pvGood && normal)      { desc = "Duze PV, cena normalna";    return "UZYWAJ TERAZ"; }
-  if (expensive && pvGood)   { desc = "PV ratuje - droga cena";    return "UZYWAJ Z GLOWA"; }
-  if (expensive)             { desc = "Drogo - ogranicz zuzycie";  return "OSZCZEDZAJ"; }
-  if (nextCheap)             { desc = "Wkrotce bedzie taniej";     return "POCZEKAJ"; }
-  if (pvSurplus)             { desc = "Nadwyzka PV";               return "UZYWAJ TERAZ"; }
-  desc = "Cena normalna, PV slabie"; return "OK";
+  if (pvGood && pvSurplus)   { desc = "Duże PV pokrywa koszty";    return "UŻYWAJ TERAZ"; }
+  if (pvGood && normal)      { desc = "Duże PV, cena normalna";    return "UŻYWAJ TERAZ"; }
+  if (expensive && pvGood)   { desc = "PV ratuje - droga cena";    return "UŻYWAJ Z GŁOWĄ"; }
+  if (expensive)             { desc = "Drogo - ogranicz zużycie";  return "OSZCZĘDZAJ"; }
+  if (nextCheap)             { desc = "Wkrótce będzie taniej";     return "POCZEKAJ"; }
+  if (pvSurplus)             { desc = "Nadwyżka PV";               return "UŻYWAJ TERAZ"; }
+  desc = "Cena normalna, PV słabe"; return "OK";
 }
 
 // ─── Rysowanie ────────────────────────────────────────────────────────────────
@@ -1186,7 +1187,7 @@ void drawScreen() {
     if (validBatteryRuntime(state.dsgRemTime)) {
       char tBuf[20]; snprintf(tBuf, sizeof(tBuf), "zostalo %dh %02dmin", state.dsgRemTime/60, state.dsgRemTime%60);
       epd.print(tBuf);
-    } else { epd.print("rozlad " + String(batteryNetPower) + "W"); }
+    } else { printPl(epd, ("rozład " + String(batteryNetPower) + "W").c_str(), 1); }
   } else {
     epd.fillRect(arrowX, arrowMid, 14, 3, TFT_BLACK);
     epd.setTextSize(1); epd.setCursor(216, 90); epd.print("idle");
@@ -1224,7 +1225,7 @@ void drawScreen() {
   // Grid
   drawCard(604, 10, 186, 125);
   drawGridIcon(612, 17);
-  epd.setTextSize(1); epd.setCursor(644, 24); epd.print("Siec");
+  epd.setTextSize(1); epd.setCursor(644, 24); printPl(epd, "Sieć", 1);
   if (state.feedPower > 20) {
     String val = "+" + String((int)state.feedPower);
     epd.setTextSize(3); epd.setCursor(612, 48); epd.print(val);
@@ -1235,7 +1236,7 @@ void drawScreen() {
     String val = String((int)state.fromGrid);
     epd.setTextSize(3); epd.setCursor(612, 48); epd.print(val);
     epd.setTextSize(2); epd.setCursor(612+val.length()*18+2, 55); epd.print("W");
-    epd.setTextSize(1); epd.setCursor(612, 90); epd.print("pobor");
+    epd.setTextSize(1); epd.setCursor(612, 90); printPl(epd, "pobór", 1);
     drawBar(612, 116, 164, 8, min(state.fromGrid / deviceSettings.pvMaxW * 100.0f, 100.0f));
   } else {
     epd.setTextSize(3); epd.setCursor(612, 48); epd.print("~0");
@@ -1255,7 +1256,7 @@ void drawScreen() {
   if (currentPriceIdx >= 0) {
     char buf[10]; dtostrf(prices[currentPriceIdx].price, 4, 2, buf);
     epd.setTextSize(4); epd.setCursor(24, 196); epd.print(buf);
-    epd.setTextSize(1); epd.setCursor(24, 232); epd.print("zl/kWh");
+    epd.setTextSize(1); epd.setCursor(24, 232); printPl(epd, "zł/kWh", 1);
     epd.setTextSize(2); epd.setCursor(24, 259);
     if      (prices[currentPriceIdx].isCheap)     epd.print("TANIA");
     else if (prices[currentPriceIdx].isExpensive) epd.print("DROGA");
@@ -1267,11 +1268,11 @@ void drawScreen() {
 
   // Cena kolejnej godziny: prosty podzial pionowy zamiast przerywanej ramki.
   epd.drawLine(203, 157, 203, 287, TFT_BLACK);
-  epd.setTextSize(1); epd.setCursor(218, 174); epd.print("ZA GODZINE");
+  epd.setTextSize(1); epd.setCursor(218, 174); printPl(epd, "ZA GODZINĘ", 1);
   if (currentPriceIdx >= 0 && currentPriceIdx + 1 < priceCount) {
     char buf[10]; dtostrf(prices[currentPriceIdx+1].price, 4, 2, buf);
     epd.setTextSize(4); epd.setCursor(218, 196); epd.print(buf);
-    epd.setTextSize(1); epd.setCursor(218, 232); epd.print("zl/kWh");
+    epd.setTextSize(1); epd.setCursor(218, 232); printPl(epd, "zł/kWh", 1);
     epd.setTextSize(2); epd.setCursor(218, 259);
     if      (prices[currentPriceIdx+1].isCheap)     epd.print("TANIA");
     else if (prices[currentPriceIdx+1].isExpensive) epd.print("DROGA");
@@ -1411,16 +1412,16 @@ void drawScreen() {
   String recDesc;
   String rec = getRecommendation(recDesc);
   epd.setTextColor(TFT_WHITE, TFT_BLACK);
-  int recW = rec.length() * 18;
+  int recW = plLength(rec.c_str()) * 18;
   int recX = max(16, (800 - recW) / 2);
-  epd.setTextSize(3); epd.setCursor(recX, 317); epd.print(rec);
-  int descW = recDesc.length() * 6;
+  epd.setCursor(recX, 317); printPl(epd, rec.c_str(), 3, TFT_WHITE);
+  int descW = plLength(recDesc.c_str()) * 6;
   int descX = max(16, (800 - descW) / 2);
-  epd.setTextSize(1); epd.setCursor(descX, 358); epd.print(recDesc);
+  epd.setCursor(descX, 358); printPl(epd, recDesc.c_str(), 1, TFT_WHITE);
   epd.setTextColor(TFT_BLACK, TFT_WHITE);
 
   epd.drawLine(10, 386, 790, 386, TFT_BLACK);
-  epd.setTextSize(1); epd.setCursor(18, 401); epd.print("NAJTANIEJ DZIS:");
+  epd.setTextSize(1); epd.setCursor(18, 401); printPl(epd, "NAJTANIEJ DZIŚ:", 1);
   // Tylko sloty z dzisiejszej daty lokalnej - cache moze zaczynac sie wczoraj
   // i siegac na jutro.
   time_t todayT = time(nullptr);
@@ -1450,7 +1451,7 @@ void drawScreen() {
   }
   if (cheapRanges == 0) {
     epd.setCursor(128, 401);
-    epd.print(priceCount > 0 ? "brak tanszych godzin w danych" : "brak danych cenowych");
+    printPl(epd, priceCount > 0 ? "brak tańszych godzin w danych" : "brak danych cenowych", 1);
   }
 
   int mins = minutesToNextCheap();
@@ -1567,7 +1568,7 @@ void drawScreen() {
       drawBadge(622, 461, 156, 12, "NISKA BATERIA", true);
     } else if (state.devBatRate > 1.0f) {
       epd.setCursor(656, 466);
-      epd.print("Ladowanie");
+      printPl(epd, "Ładowanie", 1);
     }
   } else {
     epd.setCursor(622, 452);
