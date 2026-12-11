@@ -248,6 +248,7 @@ RTC_DATA_ATTR float rtc_solarKwh          = 0;
 RTC_DATA_ATTR float rtc_forecastTomorrowKwh = -1;
 RTC_DATA_ATTR int   rtc_effFetchHour      = -1;
 RTC_DATA_ATTR bool  rtc_nightUpdateChecked = false;
+RTC_DATA_ATTR bool  rtc_morningUpdateChecked = false;  // drugie sprawdzenie OTA: pierwsze wybudzenie po nocy
 RTC_DATA_ATTR uint8_t rtc_otaFailureCount = 0;
 RTC_DATA_ATTR time_t rtc_otaRetryAfter = 0;
 RTC_DATA_ATTR int rtc_githubVersionFetchDay = -1;
@@ -1820,18 +1821,25 @@ void setup() {
   // of night mode and is handled on the first ordinary wake after it expires.
   if (!nightMode) {
     rtc_nightUpdateChecked = false;
+  } else {
+    rtc_morningUpdateChecked = false;  // odnowione na kazda noc
   }
 
   const bool otaRetryPending = rtc_otaRetryAfter > 0;
   const bool otaRetryDue = otaRetryPending && now >= rtc_otaRetryAfter;
   const bool firstNightCheckDue =
     !otaRetryPending && nightMode && !rtc_nightUpdateChecked;
+  // Drugie sprawdzenie: pierwsze zwykle wybudzenie po nocy (lub po zimnym starcie).
+  // Przy oczekujacym ponowieniu obowiazuje jego termin, a nie ta sciezka.
+  const bool morningCheckDue =
+    !otaRetryPending && !nightMode && !rtc_morningUpdateChecked;
 
   // Reuse this wake's existing Wi-Fi session. No timer, extra wakeup or
   // additional connection is introduced; a retry runs only once its deadline
   // has passed. Normal nightly checks remain limited to once per night.
-  if (otaRetryDue || firstNightCheckDue) {
+  if (otaRetryDue || firstNightCheckDue || morningCheckDue) {
     if (nightMode) rtc_nightUpdateChecked = true;
+    if (morningCheckDue) rtc_morningUpdateChecked = true;
 
     String checkedVersion;
     const OtaResult otaResult = checkAndInstallFirmwareUpdate(&checkedVersion);
@@ -1845,10 +1853,21 @@ void setup() {
       rtc_otaRetryAfter = 0;
     } else {
       if (rtc_otaFailureCount < 4) rtc_otaFailureCount++;
-      // 6, 12, 24, then 48 hours. The first normal wake after the deadline
+      // 1, 3, 6, then 12 hours. The first normal wake after the deadline
       // retries; no wakeups are scheduled solely for OTA.
-      const uint32_t backoffHours = min(6UL << (rtc_otaFailureCount - 1), 48UL);
+      static const uint32_t kBackoffHours[4] = {1, 3, 6, 12};
+      const uint32_t backoffHours = kBackoffHours[rtc_otaFailureCount - 1];
       rtc_otaRetryAfter = now + (time_t)backoffHours * 3600;
+      // Powod porazki trafia do NVS i na ekran (pole "OTA:") przy nastepnym odswiezeniu.
+      if (!g_otaFailReason.isEmpty()) {
+        char hm[8];
+        snprintf(hm, sizeof(hm), "%02d:%02d", nowTm.tm_hour, nowTm.tm_min);
+        Preferences failPrefs;
+        if (failPrefs.begin("epaper", false)) {
+          failPrefs.putString("otaLastResult", String("BLAD ") + g_otaFailReason + " " + hm);
+          failPrefs.end();
+        }
+      }
       Serial.printf("OTA: retry za %lu h (failure=%u)\n",
         (unsigned long)backoffHours, (unsigned)rtc_otaFailureCount);
     }
