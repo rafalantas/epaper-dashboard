@@ -180,6 +180,12 @@ static_assert(sizeof(NVS_KEY_OTA_PENDING) <= 16, "NVS key must be at most 15 cha
 EPaper epd;
 
 // ─── Bateria ekranu (MAX17048) ────────────────────────────────────────────────
+#ifndef EXTRA_NETWORK_MIN_BATTERY_PCT
+// Ponizej tego poziomu baterii ekranu nie robimy DODATKOWYCH prob sieciowych:
+// ponowien OTA, porannego sprawdzenia OTA i ponowienia NTP po bledzie.
+// Zwykle nocne sprawdzenie OTA i cogodzinny NTP dzialaja jak dotad.
+#define EXTRA_NETWORK_MIN_BATTERY_PCT 30
+#endif
 #ifndef BATTERY_LOW_PCT
 #define BATTERY_LOW_PCT 15      // ponizej: ostrzezenie na ekranie
 #endif
@@ -1119,7 +1125,7 @@ void drawScreen() {
   epd.setTextSize(2); epd.setCursor(92 + pvPowerText.length()*18 + 2, 28); epd.print("W");
 
   epd.drawLine(18, 57, 192, 57, TFT_BLACK);
-  epd.setTextSize(1); epd.setCursor(18, 66); epd.print("DZIS");
+  epd.setTextSize(1); epd.setCursor(18, 66); printPl(epd, "DZIŚ", 1);
   epd.setTextSize(1); epd.setCursor(110, 66); epd.print("EFEKT. PROD.");
   epd.drawLine(101, 65, 101, 96, TFT_BLACK);
 
@@ -1177,16 +1183,16 @@ void drawScreen() {
     drawFlowArrow(arrowX, arrowTop, true);
     epd.setTextSize(1); epd.setCursor(216, 90);
     if (validBatteryRuntime(state.chgRemTime)) {
-      char tBuf[20]; snprintf(tBuf, sizeof(tBuf), "pelna za %dh %02dmin", state.chgRemTime/60, state.chgRemTime%60);
-      epd.print(tBuf);
-    } else { epd.print("laduje " + String(batteryNetPower) + "W"); }
+      char tBuf[28]; snprintf(tBuf, sizeof(tBuf), "pełna za %dh %02dmin", state.chgRemTime/60, state.chgRemTime%60);
+      printPl(epd, tBuf, 1);
+    } else { printPl(epd, ("ładuje " + String(batteryNetPower) + "W").c_str(), 1); }
   } else if (batteryDischarging) {
     // Strzalka w dol (rozladowanie)
     drawFlowArrow(arrowX, arrowTop, false);
     epd.setTextSize(1); epd.setCursor(216, 90);
     if (validBatteryRuntime(state.dsgRemTime)) {
-      char tBuf[20]; snprintf(tBuf, sizeof(tBuf), "zostalo %dh %02dmin", state.dsgRemTime/60, state.dsgRemTime%60);
-      epd.print(tBuf);
+      char tBuf[28]; snprintf(tBuf, sizeof(tBuf), "zostało %dh %02dmin", state.dsgRemTime/60, state.dsgRemTime%60);
+      printPl(epd, tBuf, 1);
     } else { printPl(epd, ("rozład " + String(batteryNetPower) + "W").c_str(), 1); }
   } else {
     epd.fillRect(arrowX, arrowMid, 14, 3, TFT_BLACK);
@@ -1210,13 +1216,13 @@ void drawScreen() {
   epd.setTextSize(1); epd.setCursor(414, 90);
   if (loadW != 0 || state.connected) {
     char zLine[30];
-    snprintf(zLine, sizeof(zLine), "PV:%d Bat:%d Siec:%d",
+    snprintf(zLine, sizeof(zLine), "PV:%d Bat:%d Sieć:%d",
       (int)max(0.0f, state.loadFromPv),
       (int)max(0.0f, state.loadFromBat),
       (int)max(0.0f, state.loadFromGrid));
-    epd.print(zLine);
+    printPl(epd, zLine, 1);
   } else {
-    epd.print("brak danych zuzycia");
+    printPl(epd, "brak danych zużycia", 1);
   }
   int pvCover = (loadW > 0) ? (int)(max(0.0f, state.loadFromPv) / loadW * 100.0f) : 0;
   pvCover = min(pvCover, 100);
@@ -1582,8 +1588,8 @@ void drawMsg(const String& l1, const String& l2) {
   epd.fillScreen(TFT_WHITE);
   epd.setTextColor(TFT_BLACK, TFT_WHITE);
   epd.setTextSize(2);
-  epd.setCursor(20, 20); epd.print(l1);
-  if (l2.length()) { epd.setCursor(20, 60); epd.print(l2); }
+  epd.setCursor(20, 20); printPl(epd, l1.c_str(), 2);
+  if (l2.length()) { epd.setCursor(20, 60); printPl(epd, l2.c_str(), 2); }
   epd.update();
 }
 
@@ -1599,10 +1605,10 @@ void drawStar(int x, int y, int r) {
 }
 
 void drawCenteredText(const String& text, int y, int size) {
-  int w = text.length() * 6 * size;
+  int w = plLength(text.c_str()) * 6 * size;
   epd.setTextSize(size);
   epd.setCursor(max(0, (800 - w) / 2), y);
-  epd.print(text);
+  printPl(epd, text.c_str(), size);
 }
 
 void drawNightScreen(const struct tm& nowTm) {
@@ -1630,7 +1636,7 @@ void drawNightScreen(const struct tm& nowTm) {
   epd.setTextSize(1); epd.setCursor(540, 92);  epd.print("z");
 
   drawCenteredText("Dobranoc", 300, 6);
-  drawCenteredText("Nastepne odswiezenie o " + String(deviceSettings.nightHourEnd) + ":00", 372, 2);
+  drawCenteredText("Następne odświeżenie o " + String(deviceSettings.nightHourEnd) + ":00", 372, 2);
   char tb[24]; strftime(tb, sizeof(tb), "%H:%M  %d.%m.%Y", &nowTm);
   drawCenteredText(tb, 410, 1);
   epd.update();
@@ -1690,6 +1696,8 @@ void setup() {
   // Bateria ekranu - przed Wi-Fi, zeby odczyt nie byl zanizony przez obciazenie radiem.
   readDeviceBattery(rtc_bootCount == 1);
   const bool batterySaving = state.devBatPct >= 0 && state.devBatPct <= BATTERY_SAVE_PCT;
+  const bool batteryAllowsExtras =
+    state.devBatPct < 0 || state.devBatPct >= EXTRA_NETWORK_MIN_BATTERY_PCT;  // -1 = brak miernika
   const uint64_t normalSleep = batterySaving
     ? max((uint32_t)BATTERY_SAVE_SLEEP_SECONDS, deviceSettings.sleepSeconds)
     : deviceSettings.sleepSeconds;
@@ -1697,7 +1705,7 @@ void setup() {
   if (!connectWiFi()) {
     // Nie nadpisuj dashboardu - e-papier trzyma ostatni obraz.
     if (!rtc_dashboardDrawn) {
-      drawMsg("Brak WiFi!", "Spi " + String((uint32_t)(normalSleep / 60)) + " min...");
+      drawMsg("Brak WiFi!", "Śpi " + String((uint32_t)(normalSleep / 60)) + " min...");
     }
     WiFi.disconnect(true); WiFi.mode(WIFI_OFF);
     goToSleep(normalSleep);
@@ -1712,13 +1720,15 @@ void setup() {
   // wlaczone w tym wybudzeniu, a odpowiedz SNTP trwa zwykle ulamek sekundy.
   const time_t clockNow = time(nullptr);
   const bool clockAlreadyValid = clockNow > 1704067200; // 2024-01-01
+  // Po nieudanej probie ponawiamy po 15 minutach, a nie dopiero po godzinie.
   const bool ntpRefreshDue = !clockAlreadyValid || rtc_ntpLastStart == 0 ||
-                            clockNow - rtc_ntpLastStart >= NTP_RESYNC_SECONDS;
+                            clockNow - rtc_ntpLastStart >= NTP_RESYNC_SECONDS ||
+                            (!rtc_ntpLastOk && batteryAllowsExtras && clockNow - rtc_ntpLastStart >= 900);
   if (ntpRefreshDue) {
     const int64_t ntpStartUs = esp_timer_get_time();
     configTzTime(TZ_INFO, NTP_SERVER, NTP_SERVER_2);
     bool synced = false;
-    for (int waitedMs = 0; waitedMs < 4000; waitedMs += 100) {
+    for (int waitedMs = 0; waitedMs < 8000; waitedMs += 100) {
       if (sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED) { synced = true; break; }
       delay(100);
     }
@@ -1734,7 +1744,7 @@ void setup() {
       rtc_ntpLastSync = afterSync;
       Serial.printf("NTP: zsynchronizowano, korekta %lds\n", (long)rtc_ntpCorrection);
     } else {
-      Serial.println("NTP: brak odpowiedzi w 4 s");
+      Serial.println("NTP: brak odpowiedzi w 8 s");
     }
     rtc_ntpLastOk = synced;
     rtc_ntpLastStart = time(nullptr);
@@ -1827,13 +1837,13 @@ void setup() {
   }
 
   const bool otaRetryPending = rtc_otaRetryAfter > 0;
-  const bool otaRetryDue = otaRetryPending && now >= rtc_otaRetryAfter;
+  const bool otaRetryDue = otaRetryPending && batteryAllowsExtras && now >= rtc_otaRetryAfter;
   const bool firstNightCheckDue =
     !otaRetryPending && nightMode && !rtc_nightUpdateChecked;
   // Drugie sprawdzenie: pierwsze zwykle wybudzenie po nocy (lub po zimnym starcie).
   // Przy oczekujacym ponowieniu obowiazuje jego termin, a nie ta sciezka.
   const bool morningCheckDue =
-    !otaRetryPending && !nightMode && !rtc_morningUpdateChecked;
+    !otaRetryPending && !nightMode && batteryAllowsExtras && !rtc_morningUpdateChecked;
 
   // Reuse this wake's existing Wi-Fi session. No timer, extra wakeup or
   // additional connection is introduced; a retry runs only once its deadline
